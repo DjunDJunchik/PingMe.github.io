@@ -75,7 +75,7 @@ body::before {
   width: 100%;
   max-width: 100%;
   margin: 0 auto;
-  height: var(--app-vh, 100dvh);
+  height: 100dvh;
   overflow: hidden;
   background: transparent;
 }
