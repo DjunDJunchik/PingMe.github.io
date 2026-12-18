@@ -198,12 +198,23 @@
       html = appView();
     }
     root.innerHTML = html;
+    settleOverlay(root);
     state.renderedPath = location.pathname;
     const main = root.querySelector('#screen');
     if (main && root.querySelector('.auth')) main.classList.add('screen--plain');
     restoreScroll();
     syncDock();
     wirePhotoInsert();
+  }
+
+  function settleOverlay(root) {
+    const sheet = root.querySelector('.sheet');
+    const scrim = root.querySelector('.scrim');
+    if (!sheet && !scrim) return;
+    setTimeout(() => {
+      if (sheet && sheet.isConnected) sheet.classList.add('sheet--ready');
+      if (scrim && scrim.isConnected) scrim.classList.add('scrim--ready');
+    }, 380);
   }
 
   function syncDock() {
@@ -2006,6 +2017,21 @@
       /* кэш не критичен */
     }
     return hadController;
+  }
+
+  function syncAppHeight() {
+    const view = window.visualViewport;
+    const height = Math.round((view && view.height) || window.innerHeight || 0);
+    if (!height) return;
+    document.documentElement.style.setProperty('--app-vh', `${height}px`);
+  }
+
+  syncAppHeight();
+  window.addEventListener('resize', syncAppHeight);
+  window.addEventListener('orientationchange', syncAppHeight);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncAppHeight);
+    window.visualViewport.addEventListener('scroll', syncAppHeight);
   }
 
   if ('serviceWorker' in navigator) {

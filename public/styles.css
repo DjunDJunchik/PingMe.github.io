@@ -75,7 +75,7 @@ body::before {
   width: 100%;
   max-width: 100%;
   margin: 0 auto;
-  height: 100dvh;
+  height: var(--app-vh, 100dvh);
   overflow: hidden;
   background: transparent;
 }
@@ -984,7 +984,7 @@ h3,
 /* ---------- sheet ---------- */
 
 .scrim {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: rgba(20, 14, 10, 0.42);
   backdrop-filter: blur(2px);
@@ -993,17 +993,17 @@ h3,
 }
 
 .sheet {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
   z-index: 21;
   background: var(--card);
-  border-radius: 26px 26px 0 0;
+  border-radius: 26px;
   padding: 18px 20px calc(env(safe-area-inset-bottom) + 20px);
   box-shadow: 0 -20px 50px -30px rgba(0, 0, 0, 0.6);
   animation: sheetUp 0.28s cubic-bezier(0.2, 0.9, 0.3, 1) both;
-  max-height: 88%;
+  max-height: calc(var(--app-vh, 100dvh) - 24px);
   overflow-y: auto;
 }
 
@@ -2074,8 +2074,18 @@ button.status__card {
 
 .sheet {
   z-index: 40;
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
-  scroll-padding-bottom: 96px;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+}
+
+/* Шторка всегда доезжает до места, даже если анимация на устройстве не тикает */
+.sheet--ready {
+  animation: none;
+  transform: none;
+}
+
+.scrim--ready {
+  animation: none;
+  opacity: 1;
 }
 
 .person__edit {
