@@ -11,6 +11,7 @@
     { id: 'recipes', label: 'Рецепты', icon: 'pot', path: '/recipes' },
     { id: 'budget', label: 'Бюджет', icon: 'coin', path: '/budget' },
     { id: 'wishes', label: 'Предложения', icon: 'gift', path: '/wishes' },
+    { id: 'mood', label: 'Настроение', icon: 'smile', path: '/mood' },
   ];
 
   const SECTION_BY_PATH = {};
@@ -36,6 +37,8 @@
     out: '<path d="M15 5h4v14h-4M11 8l-4 4 4 4M7 12h9"/>',
     gift: '<rect x="4" y="9" width="16" height="11" rx="2.5"/><path d="M4 13h16M12 9v11M8.5 9a2.5 2.5 0 1 1 3.5-2.5A2.5 2.5 0 1 1 15.5 9"/>',
     person: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5.5 20c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5"/>',
+    gear: '<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
+    smile: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.2a4.2 4.2 0 0 0 7 0"/><path d="M9 9.6h.01M15 9.6h.01"/>',
   };
 
   const icon = (name, extra = '') =>
@@ -200,43 +203,99 @@
     if (main && root.querySelector('.auth')) main.classList.add('screen--plain');
     restoreScroll();
     syncDock();
+    wirePhotoInsert();
   }
 
   function syncDock() {
-    const nav = document.querySelector('[data-dock]');
-    if (!nav) return;
-    const pill = nav.querySelector('[data-dock-pill]');
-    const active = nav.querySelector('.dock__btn--on');
-    if (pill && active) {
-      pill.style.height = `${active.offsetHeight}px`;
-      pill.style.transform = `translateY(${active.offsetTop}px)`;
-      pill.style.opacity = '1';
-    } else if (pill) {
-      pill.style.opacity = '0';
+    const rail = document.querySelector('[data-dock-rail]');
+    if (!rail) return;
+    if (rail.dataset.ready === '1') {
+      const onScreen = rail.querySelector('.dock__btn--on');
+      if (onScreen) centerDockButton(rail, onScreen);
+      return;
     }
-    if (nav.dataset.magnet === '1') return;
-    nav.dataset.magnet = '1';
-    const buttons = Array.from(nav.querySelectorAll('.dock__btn'));
-    let pointerY = null;
-    const apply = () => {
-      if (pointerY === null) return;
-      buttons.forEach((button) => {
-        const box = button.getBoundingClientRect();
-        const dy = pointerY - (box.top + box.height / 2);
-        const scale = 1 + 0.16 * Math.exp(-(dy * dy) / (2 * 52 * 52));
-        button.style.transform = `scale(${scale.toFixed(3)})`;
-      });
+    rail.dataset.ready = '1';
+    const set = rail.querySelector('[data-dock-set]');
+    const width = set ? Math.round(set.getBoundingClientRect().width) : 0;
+    rail.dataset.setWidth = String(width);
+    rail.scrollLeft = width;
+    const active = rail.querySelector('.dock__btn--on');
+    if (active) centerDockButton(rail, active);
+    wireDockRail(rail);
+  }
+
+  function dockSetWidth(rail) {
+    return Number(rail.dataset.setWidth) || 0;
+  }
+
+  function normalizeDockScroll(rail) {
+    const width = dockSetWidth(rail);
+    if (!width) return;
+    let left = rail.scrollLeft;
+    while (left >= width * 2) left -= width;
+    while (left < width) left += width;
+    if (left !== rail.scrollLeft) rail.scrollLeft = left;
+  }
+
+  function centerDockButton(rail, button) {
+    const railBox = rail.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const delta = box.left - railBox.left - (rail.clientWidth - box.width) / 2;
+    rail.scrollLeft += delta;
+    normalizeDockScroll(rail);
+  }
+
+  function wireDockRail(rail) {
+    rail.addEventListener('scroll', () => normalizeDockScroll(rail), { passive: true });
+    rail.addEventListener(
+      'wheel',
+      (event) => {
+        if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+        rail.scrollLeft += event.deltaY;
+        event.preventDefault();
+        normalizeDockScroll(rail);
+      },
+      { passive: false },
+    );
+    let dragging = false;
+    let startX = 0;
+    let startLeft = 0;
+    let moved = 0;
+    rail.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch' || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      dragging = true;
+      moved = 0;
+      startX = event.clientX;
+      startLeft = rail.scrollLeft;
+      rail.classList.add('dock__rail--grab');
+    });
+    rail.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      const dx = event.clientX - startX;
+      moved = Math.max(moved, Math.abs(dx));
+      rail.scrollLeft = startLeft - dx;
+      normalizeDockScroll(rail);
+      if (moved > 6) event.preventDefault();
+    });
+    const stopDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      rail.classList.remove('dock__rail--grab');
     };
-    nav.addEventListener('pointermove', (event) => {
-      pointerY = event.clientY;
-      apply();
-    });
-    nav.addEventListener('pointerleave', () => {
-      pointerY = null;
-      buttons.forEach((button) => {
-        button.style.transform = '';
-      });
-    });
+    rail.addEventListener('pointerup', stopDrag);
+    rail.addEventListener('pointercancel', stopDrag);
+    rail.addEventListener('pointerleave', stopDrag);
+    rail.addEventListener(
+      'click',
+      (event) => {
+        if (moved > 6) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        moved = 0;
+      },
+      true,
+    );
   }
 
   function authView() {
@@ -341,6 +400,7 @@
     '/recipes': { label: 'Рецепты', icon: 'pot' },
     '/budget': { label: 'Бюджет', icon: 'coin' },
     '/wishes': { label: 'Предложения', icon: 'gift' },
+    '/mood': { label: 'Настроение', icon: 'smile' },
   };
 
   const DEFAULT_DOCK = ['/', '/shopping', '/tasks', '/calendar', '/wishes'];
@@ -351,26 +411,45 @@
   }
 
   function dock(path) {
-    const morePaths = ['/movies', '/notes', '/plans', '/recipes', '/budget', '/settings', '/history', '/dock'];
     const items = dockItems();
-    const active = items.findIndex((item) => item.path === path);
     const buttons = items
-      .map(
-        (item) =>
-          `<button class="dock__btn ${item.path === path ? 'dock__btn--on' : ''}" data-act="nav" data-path="${item.path}" aria-label="${item.label}" title="${item.label}">${icon(item.icon)}</button>`,
-      )
+      .map((item) => {
+        return `<button class="dock__btn ${item.path === path ? 'dock__btn--on' : ''}" data-act="nav" data-path="${item.path}" aria-label="${item.label}" title="${item.label}"><span class="dock__ico">${icon(item.icon)}</span></button>`;
+      })
       .join('');
     const invite = partner()
       ? ''
-      : `<span class="dock__sep"></span>
-         <button class="dock__btn" data-act="nav" data-path="/settings" aria-label="Пригласить партнёра" title="Пригласить партнёра">${icon('person')}</button>`;
+      : `<button class="dock__btn" data-act="nav" data-path="/settings" aria-label="Пригласить партнёра" title="Пригласить партнёра"><span class="dock__ico">${icon('person')}</span></button>`;
+    const sequence = `${buttons}${invite}<span class="dock__sep"></span><button class="dock__gear" data-act="nav" data-path="/settings" aria-label="Настройки" title="Настройки">${icon('gear')}</button>`;
+    const estimate = items.length * 60 + 140;
+    const need = Math.min(8, Math.max(1, Math.ceil((window.innerWidth + 80) / estimate)));
+    const block = sequence.repeat(need);
     return `<nav class="dock" data-dock>
-      <span class="dock__pill" data-dock-pill style="opacity:${active < 0 ? 0 : 1}"></span>
-      ${buttons}
-      <span class="dock__sep"></span>
-      <button class="dock__btn ${morePaths.includes(path) ? 'dock__btn--on' : ''}" data-act="open-more" aria-label="Ещё" title="Ещё">${icon('more')}</button>
-      ${invite}
+      <div class="dock__rail" data-dock-rail tabindex="0" aria-label="Лента разделов">
+        <div class="dock__set" data-dock-set>${block}</div>
+        <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
+        <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
+      </div>
     </nav>`;
+  }
+
+  function dockBadge(path) {
+    const share = (list, doneFn) => {
+      if (!Array.isArray(list) || !list.length) return null;
+      const done = list.filter(doneFn).length;
+      return { text: `${Math.round((done / list.length) * 100)}%`, tone: done === list.length ? 'good' : 'warn' };
+    };
+    if (path === '/shopping') return share(state.sections.shopping, (item) => item.done);
+    if (path === '/tasks') return share(state.sections.tasks, (item) => item.done);
+    if (path === '/plans') return share(state.sections.plans, (item) => item.done);
+    if (path === '/movies') return share(state.sections.movies, (item) => item.status === 'watched');
+    if (path === '/wishes') return share(state.sections.wishes, (item) => item.status === 'done');
+    if (path === '/calendar') {
+      const today = todayIso();
+      const count = (state.sections.events || []).filter((item) => item.date === today).length;
+      return count ? { text: String(count), tone: 'info' } : null;
+    }
+    return null;
   }
 
   function fab(path) {
@@ -402,6 +481,7 @@
     else if (path === '/budget') body = budgetView();
     else if (path === '/recipes') body = recipesView();
     else if (path === '/wishes') body = wishesView();
+    else if (path === '/mood') body = moodView();
     else if (path === '/dock') body = dockSettingsView();
     else if (path === '/movies') body = moviesView();
     else if (SECTION_BY_PATH[path]) body = listView(SECTION_BY_PATH[path]);
@@ -451,7 +531,7 @@
 
   function personPhoto(user) {
     if (user && user.avatar) {
-      return `<img src="${esc(user.avatar)}" alt="${esc(user.name)}" loading="lazy">`;
+      return `<img src="${esc(user.avatar)}" alt="${esc(user.name)}">`;
     }
     return esc(initials(user ? user.name : ''));
   }
@@ -460,26 +540,20 @@
     const other = partner();
     return `<div class="couple">
       <div class="couple__people">
-        <button class="person" data-act="nav" data-path="/settings" aria-label="${esc(state.me.name)}">
+        <button class="person person--mine ${state.me.avatar ? '' : 'person--empty'}" data-act="change-avatar" aria-label="Вставить ваше фото" title="Вставить ваше фото">
           <span class="person__photo">${personPhoto(state.me)}</span>
-          <span class="person__name">${esc(state.me.name)}</span>
+          <span class="person__edit" aria-hidden="true">${icon('plus')}</span>
         </button>
         <span class="couple__heart">${icon('heart')}</span>
         ${
           other
             ? `<div class="person person--second">
                 <span class="person__photo">${personPhoto(other)}</span>
-                <span class="person__name">${esc(other.name)}</span>
               </div>`
             : `<button class="person person--second person--empty" data-act="open-more" aria-label="Пригласить партнёра">
                 <span class="person__photo">${icon('plus')}</span>
-                <span class="person__name">Пригласить</span>
               </button>`
         }
-      </div>
-      <div class="couple__titles">
-        <div class="eyebrow">${esc(greeting())}</div>
-        <div class="small muted" style="margin-top:4px">${other ? 'ваше общее пространство' : 'пока только вы'}</div>
       </div>
     </div>`;
   }
@@ -491,8 +565,9 @@
     const theirs = day.answers.find((answer) => answer.userId !== state.me.id);
     const events = (state.sections.events || []).filter((event) => event.date === date);
     const tasks = (state.sections.tasks || []).filter((task) => !task.done).slice(0, 3);
-    const wishesIdeas = (state.sections.wishes || []).filter((wish) => wish.status !== 'done').length;
     const other = partner();
+    const mineMood = moodEntry(state.me.id);
+    const theirMood = other ? moodEntry(other.id) : null;
 
     return `
       ${coupleHeader()}
@@ -511,19 +586,21 @@
           : ''
       }
 
+      <div class="section-title">Ваше состояние</div>
+      <div class="status" style="margin:0 0 18px">
+        <button type="button" class="status__card" data-act="nav" data-path="/mood">
+          <span class="status__icon">${icon('smile')}</span>
+          <span class="status__label">Настроение</span>
+          <span class="status__value">${mineMood ? moodLabel(mineMood.mood) : 'Отметить'}</span>
+        </button>
+        <button type="button" class="status__card" data-act="nav" data-path="/mood">
+          <span class="status__icon">${icon('heart')}</span>
+          <span class="status__label">${other ? esc(other.name) : 'Партнёр'}</span>
+          <span class="status__value">${theirMood ? moodLabel(theirMood.mood) : '—'}</span>
+        </button>
+      </div>
+
       <section class="qcard">
-        <div class="status" style="margin:0 0 18px">
-          <div class="status__card">
-            <span class="status__icon">${icon('heart')}</span>
-            <span class="status__label">Вопрос дня</span>
-            <span class="status__value">${day.answers.length} из 2</span>
-          </div>
-          <div class="status__card">
-            <span class="status__icon">${icon('gift')}</span>
-            <span class="status__label">Предложения</span>
-            <span class="status__value">${wishesIdeas}</span>
-          </div>
-        </div>
         <div class="qcard__eyebrow">Вопрос дня · ${esc(humanDate(date))}</div>
         <h2 class="qcard__question">${esc(day.question)}</h2>
         <div class="qcard__answers">
@@ -989,6 +1066,83 @@
     `;
   }
 
+  const MOODS = [
+    { id: 'joyful', label: 'Радостное' },
+    { id: 'calm', label: 'Спокойное' },
+    { id: 'sad', label: 'Грустное' },
+    { id: 'tired', label: 'Усталое' },
+    { id: 'anxious', label: 'Тревожное' },
+    { id: 'angry', label: 'Злое' },
+  ];
+
+  const WELLBEING = [
+    { id: 'good', label: 'Хорошее' },
+    { id: 'ok', label: 'Так себе' },
+    { id: 'bad', label: 'Плохо' },
+  ];
+
+  function moodEntry(userId) {
+    const today = todayIso();
+    return (state.sections.mood || []).find((row) => row.authorId === userId && row.date === today) || null;
+  }
+
+  function moodLabel(id) {
+    const found = MOODS.find((item) => item.id === id);
+    return found ? found.label : 'Не отмечено';
+  }
+
+  function wellbeingLabel(id) {
+    const found = WELLBEING.find((item) => item.id === id);
+    return found ? found.label : 'Не отмечено';
+  }
+
+  function moodView() {
+    const mine = moodEntry(state.me.id);
+    const other = partner();
+    const theirs = other ? moodEntry(other.id) : null;
+    const options = MOODS.map((mood) => {
+      const on = Boolean(mine && mine.mood === mood.id);
+      return `<button class="moodrow ${on ? 'moodrow--on' : ''}" data-act="set-mood" data-mood="${mood.id}">
+        <span class="moodrow__label">${mood.label}</span>
+        <span class="moodrow__mark">${on ? icon('check') : ''}</span>
+      </button>`;
+    }).join('');
+    const wellbeing = WELLBEING.map(
+      (item) =>
+        `<button class="chip ${mine && mine.wellbeing === item.id ? 'chip--on' : ''}" data-act="set-wellbeing" data-value="${item.id}">${item.label}</button>`,
+    ).join('');
+    return `
+      <div class="head">
+        <div>
+          <div class="eyebrow">Ваше состояние</div>
+          <h1 class="head__title">Настроение</h1>
+        </div>
+      </div>
+      <p class="hint">Отметьте, как вы себя чувствуете: партнёр увидит это на главной.</p>
+
+      <div class="card stack">
+        <div class="eyebrow">Какое у тебя настроение?</div>
+        <div class="moodlist">${options}</div>
+      </div>
+
+      <div class="card stack">
+        <div class="eyebrow">Самочувствие</div>
+        <div class="chiprow">${wellbeing}</div>
+      </div>
+
+      ${
+        other
+          ? `<div class="card stack">
+              <div class="eyebrow">${esc(other.name)}</div>
+              <p class="hint" style="margin:0">${
+                theirs ? `${moodLabel(theirs.mood)} · ${wellbeingLabel(theirs.wellbeing)}` : 'Ещё не отметил(а)'
+              }</p>
+            </div>`
+          : ''
+      }
+    `;
+  }
+
   function addFields(section) {
     const today = todayIso();
     const map = {
@@ -1362,6 +1516,30 @@
     }
   }
 
+  async function setMood(patch) {
+    const mine = moodEntry(state.me.id);
+    if (mine) {
+      await patchItem('mood', mine.id, patch);
+      return;
+    }
+    if (!patch.mood) {
+      toast('Сначала выберите настроение');
+      return;
+    }
+    try {
+      const created = await api('POST', '/api/state/mood', {
+        date: todayIso(),
+        mood: patch.mood,
+        wellbeing: patch.wellbeing || 'ok',
+      });
+      const list = state.sections.mood || (state.sections.mood = []);
+      list.unshift(created.item);
+      render();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
   function shiftMonth(delta) {
     const now = new Date();
     const base = state.calMonth || { y: now.getFullYear(), m: now.getMonth() };
@@ -1421,6 +1599,77 @@
     }
   }
 
+  async function uploadAvatarFile(file) {
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+      toast('Подойдёт фото в формате PNG, JPEG или WebP');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      toast('Фото больше 4 МБ — выберите поменьше');
+      return;
+    }
+    let dataUrl = null;
+    try {
+      dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+        reader.readAsDataURL(file);
+      });
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    try {
+      const data = await api('POST', '/api/profile/avatar', { dataUrl });
+      if (state.me) state.me.avatar = data.user.avatar;
+      render();
+      toast('Фото обновлено');
+    } catch (error) {
+      toast(error.message || 'Не удалось загрузить фото');
+    }
+  }
+
+  function pickAvatar() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) uploadAvatarFile(file);
+    });
+    input.click();
+  }
+
+  function wirePhotoInsert() {
+    const slot = document.querySelector('[data-act="change-avatar"]');
+    if (slot && slot.dataset.drop !== '1') {
+      slot.dataset.drop = '1';
+      slot.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        slot.classList.add('person--drop');
+      });
+      slot.addEventListener('dragleave', () => slot.classList.remove('person--drop'));
+      slot.addEventListener('drop', (event) => {
+        event.preventDefault();
+        slot.classList.remove('person--drop');
+        const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
+        if (file) uploadAvatarFile(file);
+      });
+    }
+    if (document.body.dataset.paste === '1') return;
+    document.body.dataset.paste = '1';
+    document.addEventListener('paste', (event) => {
+      if (!document.querySelector('[data-act="change-avatar"]')) return;
+      const items = event.clipboardData ? Array.from(event.clipboardData.items || []) : [];
+      const image = items.find((entry) => entry.type.indexOf('image/') === 0);
+      if (!image) return;
+      event.preventDefault();
+      uploadAvatarFile(image.getAsFile());
+    });
+  }
+
   async function handleAction(act, data) {
     switch (act) {
       case 'nav':
@@ -1442,6 +1691,9 @@
         break;
       case 'copy-code':
         await copyText(data.code || '');
+        break;
+      case 'change-avatar':
+        pickAvatar();
         break;
       case 'refresh':
         await manualRefresh();
@@ -1488,6 +1740,12 @@
         break;
       case 'wish-status':
         await patchItem('wishes', data.id, { status: data.status });
+        break;
+      case 'set-mood':
+        await setMood({ mood: data.mood });
+        break;
+      case 'set-wellbeing':
+        await setMood({ wellbeing: data.value });
         break;
       case 'dock-toggle': {
         const list = dockItems().map((item) => item.path);

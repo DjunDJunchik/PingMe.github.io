@@ -26,6 +26,39 @@ const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_PAIR_MEMBERS = 2;
 
+const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
+const MEDIA_NAME_RE = /^[a-f0-9-]{16,}\.(png|jpg|webp)$/;
+const IMAGE_TYPES = {
+  'image/png': { ext: '.png', mediaType: 'image/png' },
+  'image/jpeg': { ext: '.jpg', mediaType: 'image/jpeg' },
+  'image/webp': { ext: '.webp', mediaType: 'image/webp' },
+};
+
+function parseImageDataUrl(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!match) return null;
+  const type = IMAGE_TYPES[match[1]];
+  if (!type) return null;
+  const buffer = Buffer.from(match[2], 'base64');
+  if (!buffer.length) return null;
+  return { type, buffer };
+}
+
+function matchesImage(buffer, type) {
+  if (buffer.length < 12) return false;
+  if (type.ext === '.png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (type.ext === '.jpg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  return (
+    buffer.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('latin1') === 'WEBP'
+  );
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -155,6 +188,8 @@ function originAllowed(req) {
 function createApp(options = {}) {
   const dataDir = resolveDataDir(options.dataDir);
   const store = createStore({ dir: dataDir });
+  const mediaDir = path.join(dataDir, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
   const subscribers = new Map();
   const authAttempts = new Map();
 
@@ -198,6 +233,7 @@ function createApp(options = {}) {
       id: user.id,
       email: user.email,
       name: user.name,
+      avatar: user.avatar || null,
       pairId: user.pairId || null,
       dock: normalizeDock(user.dock),
     };
@@ -209,7 +245,7 @@ function createApp(options = {}) {
     const members = pair.memberIds
       .map((id) => db.users.find((u) => u.id === id))
       .filter(Boolean)
-      .map((u) => ({ id: u.id, name: u.name }));
+      .map((u) => ({ id: u.id, name: u.name, avatar: u.avatar || null }));
     return {
       id: pair.id,
       createdAt: pair.createdAt,
@@ -250,7 +286,30 @@ function createApp(options = {}) {
       return false;
     }
     record.count += 1;
-    return record.count > 40;
+    return record.count > 20;
+  }
+
+  function resetAttempts(req) {
+    const ip = req.socket.remoteAddress || 'unknown';
+    authAttempts.delete(ip);
+  }
+
+  function renewSession(req, res, session) {
+    const now = Date.now();
+    if (session.session.expiresAt - now > SESSION_TTL_MS / 2) return;
+    store.tx((db) => {
+      const row = db.sessions.find((s) => s.tokenHash === session.session.tokenHash);
+      if (row) row.expiresAt = now + SESSION_TTL_MS;
+    });
+    const parts = [
+      `${COOKIE_NAME}=${session.token}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    ];
+    if (isHttps(req)) parts.push('Secure');
+    res.setHeader('Set-Cookie', parts.join('; '));
   }
 
   function ensurePairData(pairId) {
@@ -358,6 +417,38 @@ function createApp(options = {}) {
     });
   }
 
+  function serveMedia(res, pathname) {
+    const name = pathname.slice('/media/'.length);
+    if (!MEDIA_NAME_RE.test(name)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    const filePath = path.join(mediaDir, name);
+    const inside = path.relative(mediaDir, filePath);
+    if (inside.startsWith('..') || path.isAbsolute(inside)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    const ext = path.extname(name);
+    const type = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : 'image/webp';
+    fs.readFile(filePath, (error, data) => {
+      if (error) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      securityHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': data.length,
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(data);
+    });
+  }
+
   function handleEvents(req, res) {
     const session = requirePair(req);
     securityHeaders(res);
@@ -422,6 +513,7 @@ function createApp(options = {}) {
       if (!user || !verifyPassword(password, user.passwordHash)) {
         throw httpError(401, 'Неверная почта или пароль', 'BAD_CREDENTIALS');
       }
+      resetAttempts(req);
       issueSession(req, res, user.id);
       return sendJson(res, 200, { user: publicUser(user) });
     }
@@ -441,6 +533,7 @@ function createApp(options = {}) {
     if (pathname === '/api/auth/me' && method === 'GET') {
       const session = readSession(req);
       if (!session) throw httpError(401, 'Нужно войти в приложение', 'UNAUTHORIZED');
+      renewSession(req, res, session);
       return sendJson(res, 200, {
         user: publicUser(session.user),
         pair: publicPair(session.pair),
@@ -456,6 +549,36 @@ function createApp(options = {}) {
         if (user) user.dock = dock;
       });
       return sendJson(res, 200, { dock });
+    }
+
+    if (pathname === '/api/profile/avatar' && method === 'POST') {
+      const session = requireSession(req);
+      const body = await readBody(req, MAX_AVATAR_BYTES * 2);
+      const parsed = parseImageDataUrl(body.dataUrl);
+      if (!parsed || !matchesImage(parsed.buffer, parsed.type)) {
+        throw httpError(400, 'Подойдёт фото в формате PNG, JPEG или WebP', 'UNSUPPORTED_IMAGE');
+      }
+      if (parsed.buffer.length > MAX_AVATAR_BYTES) {
+        throw httpError(413, 'Фото больше 4 МБ — выберите поменьше', 'PAYLOAD_TOO_LARGE');
+      }
+      const fileName = `${crypto.randomUUID()}${parsed.type.ext}`;
+      fs.writeFileSync(path.join(mediaDir, fileName), parsed.buffer);
+      const avatarUrl = `/media/${fileName}`;
+      store.tx((db) => {
+        const user = db.users.find((row) => row.id === session.user.id);
+        if (!user) throw httpError(401, 'Профиль не найден', 'UNAUTHORIZED');
+        const previous = typeof user.avatar === 'string' ? user.avatar : '';
+        user.avatar = avatarUrl;
+        if (previous.startsWith('/media/')) {
+          const oldName = previous.slice('/media/'.length);
+          if (MEDIA_NAME_RE.test(oldName)) {
+            fs.rm(path.join(mediaDir, oldName), { force: true }, () => {});
+          }
+        }
+      });
+      if (session.pair) broadcast(session.pair.id, { section: 'profile', action: 'avatar' });
+      const fresh = store.read().users.find((row) => row.id === session.user.id);
+      return sendJson(res, 200, { user: publicUser(fresh) });
     }
 
     throw httpError(404, 'Не найдено', 'NOT_FOUND');
@@ -524,6 +647,7 @@ function createApp(options = {}) {
   async function handleState(req, res, method, pathname) {
     if (pathname === '/api/state' && method === 'GET') {
       const session = requirePair(req);
+      renewSession(req, res, session);
       const data = ensurePairData(session.pair.id);
       const sections = {};
       for (const section of SECTION_NAMES) sections[section] = data[section] || [];
@@ -664,6 +788,7 @@ function createApp(options = {}) {
     if (pathname === '/api/health') return sendJson(res, 200, { ok: true });
     if (pathname.startsWith('/api/auth/')) return handleAuth(req, res, method, pathname);
     if (pathname.startsWith('/api/settings/')) return handleAuth(req, res, method, pathname);
+    if (pathname.startsWith('/api/profile/')) return handleAuth(req, res, method, pathname);
     if (pathname.startsWith('/api/pair')) return handlePair(req, res, method, pathname);
     if (pathname === '/api/events' && method === 'GET') return handleEvents(req, res);
     if (pathname.startsWith('/api/state')) return handleState(req, res, method, pathname);
@@ -683,6 +808,7 @@ function createApp(options = {}) {
     }
 
     if (method !== 'GET' && method !== 'HEAD') throw httpError(405, 'Метод не поддерживается');
+    if (pathname.startsWith('/media/')) return serveMedia(res, pathname);
     return serveStatic(res, pathname);
   }
 

@@ -107,3 +107,19 @@ test('normalizeDock falls back to the default dock for junk input', () => {
   assert.deepEqual(normalizeDock([]), DEFAULT_DOCK);
   assert.deepEqual(normalizeDock('tasks'), DEFAULT_DOCK);
 });
+
+test('mood accepts a valid entry and rejects unknown values', () => {
+  const ok = sanitizeItem('mood', { date: '2026-12-18', mood: 'calm', wellbeing: 'good' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.mood, 'calm');
+  assert.equal(ok.value.wellbeing, 'good');
+
+  const unknownMood = sanitizeItem('mood', { date: '2026-12-18', mood: 'sunny' });
+  assert.equal(unknownMood.ok, false);
+
+  const unknownWellbeing = sanitizeItem('mood', { date: '2026-12-18', mood: 'calm', wellbeing: 'great' });
+  assert.equal(unknownWellbeing.ok, false);
+
+  const noDate = sanitizeItem('mood', { mood: 'calm' });
+  assert.equal(noDate.ok, false);
+});

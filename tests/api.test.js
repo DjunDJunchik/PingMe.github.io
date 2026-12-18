@@ -327,3 +327,99 @@ test('the dock is editable per user and survives a reload', async () => {
     await close();
   }
 });
+
+test('mood of the day is stored, updated and shared with the partner', async () => {
+  const { base, close } = await startServer();
+  try {
+    const anna = makeClient(base);
+    await register(anna, 'mood-anna@example.com', 'Аня');
+    const created = await anna.post('/api/pair', {});
+    const code = created.json.pair.inviteCode;
+
+    const borya = makeClient(base);
+    await register(borya, 'mood-borya@example.com', 'Боря');
+    await borya.post('/api/pair/join', { code });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const entry = await anna.post('/api/state/mood', { date: today, mood: 'calm', wellbeing: 'good' });
+    assert.equal(entry.status, 201);
+    assert.equal(entry.json.item.mood, 'calm');
+
+    const updated = await anna.patch(`/api/state/mood/${entry.json.item.id}`, { mood: 'joyful' });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.json.item.mood, 'joyful');
+
+    const boryaState = await borya.get('/api/state');
+    const moods = boryaState.json.sections.mood;
+    assert.equal(moods.length, 1);
+    assert.equal(moods[0].mood, 'joyful');
+    assert.equal(moods[0].wellbeing, 'good');
+
+    const invalid = await anna.post('/api/state/mood', { date: today, mood: 'sunny' });
+    assert.equal(invalid.status, 400);
+  } finally {
+    await close();
+  }
+});
+
+const PNG_1PX =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+test('a profile photo is uploaded, served and shared with the partner', async () => {
+  const { base, close } = await startServer();
+  try {
+    const anna = makeClient(base);
+    await register(anna, 'photo-anna@example.com', 'Аня');
+    const created = await anna.post('/api/pair', {});
+    const code = created.json.pair.inviteCode;
+    const borya = makeClient(base);
+    await register(borya, 'photo-borya@example.com', 'Боря');
+    await borya.post('/api/pair/join', { code });
+
+    const uploaded = await anna.post('/api/profile/avatar', {
+      dataUrl: `data:image/png;base64,${PNG_1PX}`,
+    });
+    assert.equal(uploaded.status, 200);
+    const avatar = uploaded.json.user.avatar;
+    assert.match(avatar, /^\/media\/[a-f0-9-]+\.png$/);
+
+    const file = await fetch(base + avatar);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/png');
+    const bytes = Buffer.from(await file.arrayBuffer());
+    assert.deepEqual([...bytes.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    const me = await anna.get('/api/auth/me');
+    assert.equal(me.json.user.avatar, avatar);
+    const partnerState = await borya.get('/api/state');
+    const annaMember = partnerState.json.pair.members.find((member) => member.name === 'Аня');
+    assert.equal(annaMember.avatar, avatar);
+  } finally {
+    await close();
+  }
+});
+
+test('an avatar that is not a real image is refused', async () => {
+  const { base, close } = await startServer();
+  try {
+    const anna = makeClient(base);
+    await register(anna, 'photo-bad@example.com', 'Аня');
+
+    const html = await anna.post('/api/profile/avatar', {
+      dataUrl: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+    });
+    assert.equal(html.status, 400);
+    assert.equal(html.json.error.code, 'UNSUPPORTED_IMAGE');
+
+    const fake = await anna.post('/api/profile/avatar', {
+      dataUrl: `data:image/png;base64,${Buffer.from('not a png at all').toString('base64')}`,
+    });
+    assert.equal(fake.status, 400);
+    assert.equal(fake.json.error.code, 'UNSUPPORTED_IMAGE');
+
+    const escaper = await fetch(base + '/media/..%2f..%2fserver.js');
+    assert.notEqual(escaper.status, 200);
+  } finally {
+    await close();
+  }
+});
