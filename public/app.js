@@ -209,86 +209,113 @@
   function syncDock() {
     const rail = document.querySelector('[data-dock-rail]');
     if (!rail) return;
-    if (rail.dataset.ready === '1') {
-      const onScreen = rail.querySelector('.dock__btn--on');
-      if (onScreen) centerDockButton(rail, onScreen);
-      return;
+    if (rail.dataset.ready !== '1') {
+      rail.dataset.ready = '1';
+      wireDockRail(rail);
     }
-    rail.dataset.ready = '1';
     const set = rail.querySelector('[data-dock-set]');
-    const width = set ? Math.round(set.getBoundingClientRect().width) : 0;
-    rail.dataset.setWidth = String(width);
-    rail.scrollLeft = width;
+    rail.dataset.setWidth = String(set ? Math.round(set.getBoundingClientRect().width) : 0);
     const active = rail.querySelector('.dock__btn--on');
     if (active) centerDockButton(rail, active);
-    wireDockRail(rail);
+    else applyDockOffset(rail, dockSetWidth(rail));
   }
 
   function dockSetWidth(rail) {
     return Number(rail.dataset.setWidth) || 0;
   }
 
-  function normalizeDockScroll(rail) {
+  function dockOffset(rail) {
+    return Number(rail.dataset.offset) || 0;
+  }
+
+  function applyDockOffset(rail, value) {
     const width = dockSetWidth(rail);
-    if (!width) return;
-    let left = rail.scrollLeft;
-    while (left >= width * 2) left -= width;
-    while (left < width) left += width;
-    if (left !== rail.scrollLeft) rail.scrollLeft = left;
+    let offset = value;
+    if (width) {
+      while (offset >= width * 2) offset -= width;
+      while (offset < width) offset += width;
+    }
+    rail.dataset.offset = String(offset);
+    const track = rail.querySelector('[data-dock-track]');
+    if (track) track.style.transform = `translate3d(${-offset}px, 0, 0)`;
   }
 
   function centerDockButton(rail, button) {
     const railBox = rail.getBoundingClientRect();
     const box = button.getBoundingClientRect();
-    const delta = box.left - railBox.left - (rail.clientWidth - box.width) / 2;
-    rail.scrollLeft += delta;
-    normalizeDockScroll(rail);
+    const inTrack = box.left - railBox.left + dockOffset(rail);
+    applyDockOffset(rail, inTrack - (rail.clientWidth - box.width) / 2);
   }
 
   function wireDockRail(rail) {
-    rail.addEventListener('scroll', () => normalizeDockScroll(rail), { passive: true });
+    let velocity = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let frame = 0;
+    const glide = () => {
+      velocity *= 0.94;
+      if (Math.abs(velocity) < 0.4) {
+        frame = 0;
+        return;
+      }
+      applyDockOffset(rail, dockOffset(rail) - velocity);
+      frame = requestAnimationFrame(glide);
+    };
     rail.addEventListener(
       'wheel',
       (event) => {
-        if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-        rail.scrollLeft += event.deltaY;
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (!delta) return;
         event.preventDefault();
-        normalizeDockScroll(rail);
+        applyDockOffset(rail, dockOffset(rail) + delta);
       },
       { passive: false },
     );
     let dragging = false;
     let startX = 0;
-    let startLeft = 0;
+    let startOffset = 0;
     let moved = 0;
     rail.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'touch' || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
       dragging = true;
       moved = 0;
+      velocity = 0;
       startX = event.clientX;
-      startLeft = rail.scrollLeft;
+      startOffset = dockOffset(rail);
+      lastX = event.clientX;
+      lastTime = event.timeStamp;
       rail.classList.add('dock__rail--grab');
+      if (rail.setPointerCapture) {
+        try {
+          rail.setPointerCapture(event.pointerId);
+        } catch {
+          /* pointer may already be gone */
+        }
+      }
     });
     rail.addEventListener('pointermove', (event) => {
       if (!dragging) return;
       const dx = event.clientX - startX;
       moved = Math.max(moved, Math.abs(dx));
-      rail.scrollLeft = startLeft - dx;
-      normalizeDockScroll(rail);
+      applyDockOffset(rail, startOffset - dx);
+      const dt = event.timeStamp - lastTime;
+      if (dt > 0) velocity = ((event.clientX - lastX) / dt) * 16;
+      lastX = event.clientX;
+      lastTime = event.timeStamp;
       if (moved > 6) event.preventDefault();
     });
     const stopDrag = () => {
       if (!dragging) return;
       dragging = false;
       rail.classList.remove('dock__rail--grab');
+      if (Math.abs(velocity) > 0.6) frame = requestAnimationFrame(glide);
     };
     rail.addEventListener('pointerup', stopDrag);
     rail.addEventListener('pointercancel', stopDrag);
-    rail.addEventListener('pointerleave', stopDrag);
     rail.addEventListener(
       'click',
       (event) => {
-        if (moved > 6) {
+        if (moved > 8) {
           event.preventDefault();
           event.stopPropagation();
         }
@@ -426,9 +453,11 @@
     const block = sequence.repeat(need);
     return `<nav class="dock" data-dock>
       <div class="dock__rail" data-dock-rail tabindex="0" aria-label="Лента разделов">
-        <div class="dock__set" data-dock-set>${block}</div>
-        <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
-        <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
+        <div class="dock__track" data-dock-track>
+          <div class="dock__set" data-dock-set>${block}</div>
+          <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
+          <div class="dock__set" data-dock-set aria-hidden="true">${block}</div>
+        </div>
       </div>
     </nav>`;
   }
@@ -1113,6 +1142,7 @@
     ).join('');
     return `
       <div class="head">
+        <button class="back" data-act="nav" data-path="/" aria-label="Назад">${icon('back')}</button>
         <div>
           <div class="eyebrow">Ваше состояние</div>
           <h1 class="head__title">Настроение</h1>

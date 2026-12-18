@@ -2035,6 +2035,49 @@ button.status__card {
   box-shadow: 0 0 0 4px rgba(124, 196, 255, 0.22);
 }
 
+/* ---------- dock: transform track (no native scroll, no mask) ---------- */
+
+.dock__rail {
+  display: block;
+  overflow: hidden;
+  padding: 0;
+  cursor: grab;
+  touch-action: pan-y;
+  -webkit-mask-image: none;
+  mask-image: none;
+  scrollbar-width: none;
+}
+
+.dock__rail--grab {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.dock__track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  padding: 0 20px;
+  will-change: transform;
+}
+
+.dock__btn {
+  will-change: auto;
+}
+
+/* ---------- sheet above the dock ---------- */
+
+.scrim {
+  z-index: 35;
+}
+
+.sheet {
+  z-index: 40;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+  scroll-padding-bottom: 96px;
+}
+
 .person__edit {
   position: absolute;
   right: -1px;
