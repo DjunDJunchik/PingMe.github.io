@@ -1,0 +1,14 @@
+{
+  "name": "pingme",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PingMe - private app for a couple: shopping, movies, tasks, notes, plans, calendar, recipes, budget and the question of the day",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
