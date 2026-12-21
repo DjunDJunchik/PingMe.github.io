@@ -8,7 +8,7 @@
     "start": "node server.js",
     "start:forever": "node keepalive-runner.js",
     "bg": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-background.ps1",
-    "test": "node --test tests/domain.test.js tests/auth.test.js tests/store.test.js tests/api.test.js tests/keepalive.test.js"
+    "test": "node --test tests/domain.test.js tests/auth.test.js tests/store.test.js tests/store-recovery.test.js tests/api.test.js tests/keepalive.test.js"
   },
   "engines": {
     "node": ">=18"

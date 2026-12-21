@@ -798,10 +798,14 @@ function createApp(options = {}) {
 
   async function handleApi(req, res, method, pathname) {
     if (pathname === '/api/health') {
+      const db = store.read();
       return sendJson(res, 200, {
         ok: true,
         uptimeSec: Math.round(process.uptime()),
         startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+        dataDir,
+        storage: store.info(),
+        counts: { users: db.users.length, pairs: db.pairs.length, sessions: db.sessions.length },
       });
     }
     if (pathname.startsWith('/api/auth/')) return handleAuth(req, res, method, pathname);
@@ -872,6 +876,19 @@ if (require.main === module) {
         const address = await listenWithRetry(app.server, port, { host });
         const actualPort = address && typeof address === 'object' ? address.port : port;
         console.log(`[pingme] listening on ${actualPort}, data dir: ${app.dataDir}`);
+        const storage = app.store.info();
+        const db = app.store.read();
+        console.log(
+          `[pingme] storage: ${storage.file} (${storage.exists ? `${storage.bytes} B` : 'нет файла'}), ` +
+            `копий: ${storage.backups}, состояние: ${storage.loadState}, ` +
+            `пользователей: ${db.users.length}, пар: ${db.pairs.length}, сессий: ${db.sessions.length}`,
+        );
+        if (storage.recoveredFromBackup) {
+          console.warn(`[pingme] данные восстановлены из копии: ${storage.recoveredFromBackup}`);
+        }
+        if (storage.preservedCorruptFile) {
+          console.warn(`[pingme] битый файл сохранён как ${storage.preservedCorruptFile}`);
+        }
 
         const urls = [`http://127.0.0.1:${actualPort}/api/health`];
         const external = String(process.env.KEEPALIVE_URL || '').trim();
