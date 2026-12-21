@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 
 const { createStore } = require('./lib/store');
 const { hashPassword, verifyPassword, newSessionToken, hashToken } = require('./lib/auth');
+const { startKeepAlive, installProcessGuards, listenWithRetry } = require('./lib/keepalive');
 const {
   SECTION_NAMES,
   normalizeEmail,
@@ -21,10 +22,21 @@ const {
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'pingme_sid';
-const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_DAYS = (() => {
+  const raw = Number(process.env.SESSION_TTL_DAYS);
+  if (!Number.isFinite(raw) || raw < 1) return 365;
+  return Math.min(Math.floor(raw), 3650);
+})();
+const SESSION_TTL_MS = SESSION_TTL_DAYS * DAY_MS;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_PAIR_MEMBERS = 2;
+const KEEPALIVE_INTERVAL_MS = (() => {
+  const raw = Number(process.env.KEEPALIVE_MS);
+  if (!Number.isFinite(raw) || raw < 5000) return 120000;
+  return Math.floor(raw);
+})();
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MEDIA_NAME_RE = /^[a-f0-9-]{16,}\.(png|jpg|webp)$/;
@@ -472,7 +484,7 @@ function createApp(options = {}) {
         clearInterval(heartbeat);
       }
     }, 25000);
-    if (heartbeat.unref) heartbeat.unref();
+    // Не unref: открытый поток событий должен сам удерживать процесс живым.
     req.on('close', () => {
       clearInterval(heartbeat);
       listeners.delete(res);
@@ -785,7 +797,13 @@ function createApp(options = {}) {
   }
 
   async function handleApi(req, res, method, pathname) {
-    if (pathname === '/api/health') return sendJson(res, 200, { ok: true });
+    if (pathname === '/api/health') {
+      return sendJson(res, 200, {
+        ok: true,
+        uptimeSec: Math.round(process.uptime()),
+        startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+      });
+    }
     if (pathname.startsWith('/api/auth/')) return handleAuth(req, res, method, pathname);
     if (pathname.startsWith('/api/settings/')) return handleAuth(req, res, method, pathname);
     if (pathname.startsWith('/api/profile/')) return handleAuth(req, res, method, pathname);
@@ -830,6 +848,12 @@ function createApp(options = {}) {
     });
   });
 
+  // Битая от клиента посылка не должна ронять процесс.
+  server.on('clientError', (error, socket) => {
+    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    else socket.destroy();
+  });
+
   return { server, store, dataDir };
 }
 
@@ -838,7 +862,31 @@ module.exports = { createApp };
 if (require.main === module) {
   const app = createApp();
   const port = Number(process.env.PORT) || 3000;
-  app.server.listen(port, () => {
-    console.log(`[pingme] listening on ${port}, data dir: ${app.dataDir}`);
-  });
+  const host = process.env.HOST || undefined;
+
+  installProcessGuards();
+
+  (async function boot() {
+    for (;;) {
+      try {
+        const address = await listenWithRetry(app.server, port, { host });
+        const actualPort = address && typeof address === 'object' ? address.port : port;
+        console.log(`[pingme] listening on ${actualPort}, data dir: ${app.dataDir}`);
+
+        const urls = [`http://127.0.0.1:${actualPort}/api/health`];
+        const external = String(process.env.KEEPALIVE_URL || '').trim();
+        if (external) urls.push(external);
+        startKeepAlive({ urls, intervalMs: KEEPALIVE_INTERVAL_MS });
+        console.log(
+          `[pingme] keep-alive: ${urls.join(', ')} каждые ${Math.round(KEEPALIVE_INTERVAL_MS / 1000)} c`,
+        );
+        return;
+      } catch (error) {
+        console.error(
+          `[pingme] не удалось поднять сервер на порту ${port} (${(error && error.code) || error.message}) — повтор через 30 c`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 30000));
+      }
+    }
+  })();
 }
