@@ -126,28 +126,46 @@
     toastTimer = setTimeout(() => node.classList.remove('toast--on'), 2600);
   }
 
+  // Запрос записи не повторяем автоматически. Ответ мог потеряться уже после сохранения.
+  let mutations = 0;
+  let revision = 0;
   async function api(method, path, body) {
-    const options = { method, credentials: 'same-origin', headers: { 'X-Requested-With': 'pingme' } };
-    if (body !== undefined) {
-      options.headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(body);
+    const read = method === 'GET';
+    if (!read) {
+      mutations++;
+      revision++;
     }
-    const response = await fetch(path, options);
-    const text = await response.text();
-    let data = null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), read ? 25000 : 90000);
     try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = null;
+      const options = { method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        headers: { 'X-Requested-With': 'pingme', Accept: 'application/json' } };
+      if (body !== undefined) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      let response, data;
+      try {
+        response = await fetch(path, options);
+        data = await response.json();
+        if (!data || typeof data !== 'object') throw new Error();
+      } catch {
+        throw new Error(read ? 'Ждём ответа сервера…' : 'Сервер не подтвердил запись. Проверьте данные после восстановления связи.');
+      }
+      if (!response.ok) {
+        const error = new Error(data.error?.message || 'Сервер временно недоступен.');
+        error.status = response.status;
+        error.code = data.error?.code;
+        throw error;
+      }
+      return data;
+    } finally {
+      clearTimeout(timeout);
+      if (!read) {
+        mutations--;
+        revision++;
+      }
     }
-    if (!response.ok) {
-      const message = data && data.error && data.error.message ? data.error.message : 'Не получилось. Попробуйте ещё раз.';
-      const error = new Error(message);
-      error.status = response.status;
-      error.code = data && data.error ? data.error.code : null;
-      throw error;
-    }
-    return data;
   }
 
   function notifyLocation() {
@@ -1608,6 +1626,8 @@
       state.pair = result.pair;
       state.sections = {};
       state.daily = {};
+      connectEvents();
+      refreshSoon();
       render();
     } catch (error) {
       toast(error.message);
@@ -1617,9 +1637,14 @@
   async function logout() {
     try {
       await api('POST', '/api/auth/logout', {});
-    } catch {
-      /* the session may already be gone */
+    } catch (error) {
+      toast('Выход не подтверждён. Проверьте соединение и попробуйте ещё раз.');
+      return;
     }
+    clearSession();
+  }
+
+  function clearSession() {
     disconnectEvents();
     state.me = null;
     state.pair = null;
@@ -1632,9 +1657,10 @@
 
   async function manualRefresh() {
     try {
-      await loadState();
-      render();
-      toast('Данные обновлены');
+      if (await loadState()) {
+        render();
+        toast('Данные обновлены');
+      }
     } catch (error) {
       toast(error.message);
     }
@@ -1876,12 +1902,21 @@
   }
 
   async function loadState() {
+    const startRevision = revision;
+    const pairId = state.pair?.id;
     const data = await api('GET', '/api/state');
+    if (revision !== startRevision || mutations || pairId !== state.pair?.id) {
+      refreshSoon();
+      return false;
+    }
+    if (!data.sections || !data.pair || data.pair.id !== pairId) throw new Error('Не удалось получить данные пары');
     state.sections = data.sections || {};
     state.daily = data.daily || {};
-    state.pair = data.pair || state.pair;
+    state.pair = data.pair;
+    return true;
   }
 
+  let refreshing = false;
   let refreshTimer = null;
   let pollTimer = null;
   let stream = null;
@@ -1890,11 +1925,20 @@
     if (refreshTimer) return;
     refreshTimer = setTimeout(async () => {
       refreshTimer = null;
-      if (!state.me || !state.pair) return;
+      if (document.hidden || !state.me || !state.pair) return;
+      if (mutations || refreshing) return refreshSoon();
+      refreshing = true;
+      const user = state.me;
       try {
-        await loadState();
-      } catch {
+        if (!await loadState()) return;
+      } catch (error) {
+        if (state.me === user && error.status === 401 && error.code === 'UNAUTHORIZED') {
+          clearSession();
+          toast('Срок входа истёк. Войдите снова.');
+        }
         return;
+      } finally {
+        refreshing = false;
       }
       const active = document.activeElement;
       const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
@@ -1904,10 +1948,11 @@
   }
 
   function connectEvents() {
-    if (stream || !state.pair) return;
+    if (document.hidden || stream || !state.pair) return;
     if ('EventSource' in window) {
       try {
         stream = new EventSource('/api/events');
+        stream.addEventListener('ready', refreshSoon);
         stream.addEventListener('change', refreshSoon);
         stream.addEventListener('error', () => {
           /* the browser reconnects by itself; polling below is the safety net */
@@ -1925,6 +1970,8 @@
   }
 
   function disconnectEvents() {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
     if (stream) {
       stream.close();
       stream = null;
@@ -1935,23 +1982,46 @@
     }
   }
 
+  // После сворачивания iOS может прервать соединение, пока Safari считает его открытым.
+  function resume() {
+    if (!state.me || !state.pair || state.loading) return;
+    disconnectEvents();
+    if (!document.hidden) {
+      connectEvents();
+      refreshSoon();
+    }
+  }
+  window.addEventListener('online', resume);
+  window.addEventListener('pageshow', (event) => { if (event.persisted) resume(); });
+  window.addEventListener('pagehide', disconnectEvents);
+  document.addEventListener('visibilitychange', resume);
+
   async function boot() {
-    try {
-      const data = await api('GET', '/api/auth/me');
-      state.me = data.user;
-      state.dock = Array.isArray(data.user.dock) ? data.user.dock : null;
-      state.pair = data.pair;
-      if (state.pair) await loadState();
-    } catch (error) {
-      if (error && (error.status === 401 || error.status === 403)) {
-        state.me = null;
-        state.pair = null;
-      } else if (error && error.status) {
-        fail(error.message || 'Сервер не ответил. Попробуйте обновить.');
-        return;
-      } else {
-        fail('Нет связи с приложением. Проверьте, что сервер запущен, и обновите страницу.');
-        return;
+    const until = Date.now() + 100000;
+    let delay = 1000;
+    for (;;) {
+      try {
+        const data = await api('GET', '/api/auth/me');
+        if (!data.user?.id) throw new Error('Сервер запускается…');
+        state.me = data.user;
+        state.dock = Array.isArray(data.user.dock) ? data.user.dock : null;
+        state.pair = data.pair;
+        if (state.pair) await loadState();
+        break;
+      } catch (error) {
+        if (error.status === 401 && error.code === 'UNAUTHORIZED') {
+          state.me = null;
+          state.pair = null;
+          break;
+        }
+        if (Date.now() >= until || (error.status && error.status < 500 && ![408, 429].includes(error.status))) {
+          fail('Не удалось подключиться. Проверьте интернет и повторите попытку.');
+          return;
+        }
+        const hint = document.querySelector('#screen .hint');
+        if (hint) hint.textContent = 'Сервер просыпается. Подключаемся автоматически…';
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 8000);
       }
     }
     state.loading = false;

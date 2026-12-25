@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { createStore } = require('./lib/store');
+const { createPostgresStore } = require('./lib/postgres');
 const { hashPassword, verifyPassword, newSessionToken, hashToken } = require('./lib/auth');
 const { startKeepAlive, installProcessGuards, listenWithRetry } = require('./lib/keepalive');
 const {
@@ -117,7 +118,8 @@ function parseCookies(header) {
     if (index < 0) continue;
     const name = part.slice(0, index).trim();
     const value = part.slice(index + 1).trim();
-    if (name) out[name] = decodeURIComponent(value);
+    if (!name) continue;
+    try { out[name] = decodeURIComponent(value); } catch { /* пропускаем испорченную cookie */ }
   }
   return out;
 }
@@ -199,9 +201,18 @@ function originAllowed(req) {
 
 function createApp(options = {}) {
   const dataDir = resolveDataDir(options.dataDir);
-  const store = createStore({ dir: dataDir });
+  // Tests that specify a local directory never use a real DATABASE_URL.
+  const connectionString = options.connectionString ?? (options.dataDir ? '' : process.env.DATABASE_URL);
+  const remote = Boolean(connectionString || options.pool);
+  if (!remote && !options.dataDir && process.env.RENDER === 'true') {
+    throw new Error('На Render для PingMe требуется DATABASE_URL. Запуск с временной базой остановлен.');
+  }
+  const store = remote
+    ? createPostgresStore({ connectionString, importDir: options.importDir || process.env.PINGME_IMPORT_DIR, pool: options.pool })
+    : createStore({ dir: dataDir });
+  if (store.status?.loadState === 'lost') throw new Error('Хранилище повреждено. Восстановите резервную копию.');
   const mediaDir = path.join(dataDir, 'media');
-  fs.mkdirSync(mediaDir, { recursive: true });
+  if (!remote) fs.mkdirSync(mediaDir, { recursive: true });
   const subscribers = new Map();
   const authAttempts = new Map();
 
@@ -267,9 +278,15 @@ function createApp(options = {}) {
     };
   }
 
-  function issueSession(req, res, userId) {
+  async function issueSession(req, res, userId, registration) {
     const token = newSessionToken();
-    store.tx((db) => {
+    await store.tx((db) => {
+      if (registration) {
+        if (db.users.some((u) => u.email === registration.email)) {
+          throw httpError(409, 'Такая почта уже зарегистрирована', 'EMAIL_TAKEN');
+        }
+        db.users.push(registration);
+      }
       pruneSessions(db);
       db.sessions.push({
         tokenHash: hashToken(token),
@@ -306,10 +323,10 @@ function createApp(options = {}) {
     authAttempts.delete(ip);
   }
 
-  function renewSession(req, res, session) {
+  async function renewSession(req, res, session) {
     const now = Date.now();
     if (session.session.expiresAt - now > SESSION_TTL_MS / 2) return;
-    store.tx((db) => {
+    await store.tx((db) => {
       const row = db.sessions.find((s) => s.tokenHash === session.session.tokenHash);
       if (row) row.expiresAt = now + SESSION_TTL_MS;
     });
@@ -324,14 +341,14 @@ function createApp(options = {}) {
     res.setHeader('Set-Cookie', parts.join('; '));
   }
 
-  function ensurePairData(pairId) {
+  async function ensurePairData(pairId) {
     const missing = (row) =>
       !row ||
       SECTION_NAMES.some((section) => !Array.isArray(row[section])) ||
       !row.daily ||
       typeof row.daily !== 'object';
     if (missing(store.read().data[pairId])) {
-      store.tx((inner) => {
+      await store.tx((inner) => {
         const row = inner.data[pairId] || (inner.data[pairId] = emptyData());
         for (const section of SECTION_NAMES) {
           if (!Array.isArray(row[section])) row[section] = [];
@@ -429,7 +446,7 @@ function createApp(options = {}) {
     });
   }
 
-  function serveMedia(res, pathname) {
+  async function serveMedia(res, pathname) {
     const name = pathname.slice('/media/'.length);
     if (!MEDIA_NAME_RE.test(name)) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -445,20 +462,22 @@ function createApp(options = {}) {
     }
     const ext = path.extname(name);
     const type = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : 'image/webp';
-    fs.readFile(filePath, (error, data) => {
-      if (error) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Not found');
-        return;
-      }
-      securityHeaders(res);
-      res.writeHead(200, {
-        'Content-Type': type,
-        'Content-Length': data.length,
-        'Cache-Control': 'public, max-age=86400',
-      });
-      res.end(data);
+    const data = remote ? await store.getMedia(name) : await fs.promises.readFile(filePath).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
     });
+    if (!data) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    securityHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': data.length,
+      'Cache-Control': 'private, max-age=86400',
+    });
+    res.end(data);
   }
 
   function handleEvents(req, res) {
@@ -509,10 +528,7 @@ function createApp(options = {}) {
         pairId: null,
         createdAt: Date.now(),
       };
-      store.tx((inner) => {
-        inner.users.push(user);
-      });
-      issueSession(req, res, user.id);
+      await issueSession(req, res, user.id, user);
       return sendJson(res, 201, { user: publicUser(user) });
     }
 
@@ -526,7 +542,7 @@ function createApp(options = {}) {
         throw httpError(401, 'Неверная почта или пароль', 'BAD_CREDENTIALS');
       }
       resetAttempts(req);
-      issueSession(req, res, user.id);
+      await issueSession(req, res, user.id);
       return sendJson(res, 200, { user: publicUser(user) });
     }
 
@@ -534,7 +550,7 @@ function createApp(options = {}) {
       const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
       if (token) {
         const tokenHash = hashToken(token);
-        store.tx((db) => {
+        await store.tx((db) => {
           db.sessions = db.sessions.filter((s) => s.tokenHash !== tokenHash);
         });
       }
@@ -545,7 +561,7 @@ function createApp(options = {}) {
     if (pathname === '/api/auth/me' && method === 'GET') {
       const session = readSession(req);
       if (!session) throw httpError(401, 'Нужно войти в приложение', 'UNAUTHORIZED');
-      renewSession(req, res, session);
+      await renewSession(req, res, session);
       return sendJson(res, 200, {
         user: publicUser(session.user),
         pair: publicPair(session.pair),
@@ -556,7 +572,7 @@ function createApp(options = {}) {
       const session = requireSession(req);
       const body = await readBody(req);
       const dock = normalizeDock(body.dock);
-      store.tx((db) => {
+      await store.tx((db) => {
         const user = db.users.find((row) => row.id === session.user.id);
         if (user) user.dock = dock;
       });
@@ -574,20 +590,24 @@ function createApp(options = {}) {
         throw httpError(413, 'Фото больше 4 МБ — выберите поменьше', 'PAYLOAD_TOO_LARGE');
       }
       const fileName = `${crypto.randomUUID()}${parsed.type.ext}`;
-      fs.writeFileSync(path.join(mediaDir, fileName), parsed.buffer);
-      const avatarUrl = `/media/${fileName}`;
-      store.tx((db) => {
-        const user = db.users.find((row) => row.id === session.user.id);
-        if (!user) throw httpError(401, 'Профиль не найден', 'UNAUTHORIZED');
-        const previous = typeof user.avatar === 'string' ? user.avatar : '';
-        user.avatar = avatarUrl;
-        if (previous.startsWith('/media/')) {
-          const oldName = previous.slice('/media/'.length);
-          if (MEDIA_NAME_RE.test(oldName)) {
-            fs.rm(path.join(mediaDir, oldName), { force: true }, () => {});
-          }
-        }
-      });
+      if (!remote) fs.writeFileSync(path.join(mediaDir, fileName), parsed.buffer, { mode: 0o600 });
+      const avatarUrl = '/media/' + fileName;
+      let previous;
+      try {
+        previous = await store.tx((db) => {
+          const user = db.users.find((row) => row.id === session.user.id);
+          if (!user) throw httpError(401, 'Профиль не найден', 'UNAUTHORIZED');
+          const old = user.avatar;
+          user.avatar = avatarUrl;
+          return old;
+        }, { name: fileName, bytes: parsed.buffer });
+      } catch (error) {
+        if (!remote) fs.rm(path.join(mediaDir, fileName), { force: true }, () => {});
+        throw error;
+      }
+      if (!remote && previous?.startsWith('/media/') && MEDIA_NAME_RE.test(previous.slice(7))) {
+        fs.rm(path.join(mediaDir, previous.slice(7)), { force: true }, () => {});
+      }
       if (session.pair) broadcast(session.pair.id, { section: 'profile', action: 'avatar' });
       const fresh = store.read().users.find((row) => row.id === session.user.id);
       return sendJson(res, 200, { user: publicUser(fresh) });
@@ -608,10 +628,11 @@ function createApp(options = {}) {
         inviteCodeExpiresAt: now + INVITE_TTL_MS,
         createdAt: now,
       };
-      store.tx((db) => {
-        db.pairs.push(pair);
+      await store.tx((db) => {
         const user = db.users.find((u) => u.id === session.user.id);
-        if (user) user.pairId = pair.id;
+        if (!user || user.pairId) throw httpError(409, 'Вы уже в паре', 'ALREADY_PAIRED');
+        db.pairs.push(pair);
+        user.pairId = pair.id;
         db.data[pair.id] = db.data[pair.id] || emptyData();
       });
       return sendJson(res, 201, { pair: publicPair(pair) });
@@ -636,20 +657,23 @@ function createApp(options = {}) {
         );
       if (!candidate) throw httpError(400, 'Код не подходит или уже использован', 'INVALID_CODE');
       let joinedId = null;
-      store.tx((db) => {
+      await store.tx((db) => {
         const pair = db.pairs.find((p) => p.id === candidate.id);
-        if (!pair || pair.inviteCode !== code || pair.memberIds.length >= MAX_PAIR_MEMBERS) {
+        if (!pair || pair.inviteCode !== code || pair.inviteCodeExpiresAt <= Date.now() ||
+            pair.memberIds.length >= MAX_PAIR_MEMBERS) {
           throw httpError(400, 'Код не подходит или уже использован', 'INVALID_CODE');
         }
         pair.memberIds.push(session.user.id);
         pair.inviteCode = null;
         pair.inviteCodeExpiresAt = null;
         const user = db.users.find((u) => u.id === session.user.id);
-        if (user) user.pairId = pair.id;
+        if (!user || user.pairId) throw httpError(409, 'Вы уже в паре', 'ALREADY_PAIRED');
+        user.pairId = pair.id;
         db.data[pair.id] = db.data[pair.id] || emptyData();
         joinedId = pair.id;
       });
       const pair = store.read().pairs.find((p) => p.id === joinedId);
+      broadcast(joinedId, { section: 'pair', action: 'joined' });
       return sendJson(res, 200, { pair: publicPair(pair) });
     }
 
@@ -659,8 +683,8 @@ function createApp(options = {}) {
   async function handleState(req, res, method, pathname) {
     if (pathname === '/api/state' && method === 'GET') {
       const session = requirePair(req);
-      renewSession(req, res, session);
-      const data = ensurePairData(session.pair.id);
+      await renewSession(req, res, session);
+      const data = await ensurePairData(session.pair.id);
       const sections = {};
       for (const section of SECTION_NAMES) sections[section] = data[section] || [];
       return sendJson(res, 200, {
@@ -689,7 +713,7 @@ function createApp(options = {}) {
           createdAt: now,
           updatedAt: now,
         };
-        store.tx((db) => {
+        await store.tx((db) => {
           const data = db.data[session.pair.id] || (db.data[session.pair.id] = emptyData());
           if (!Array.isArray(data[section])) data[section] = [];
           data[section].unshift(item);
@@ -706,7 +730,7 @@ function createApp(options = {}) {
           throw httpError(400, 'Комментарий должен быть от 1 до 600 символов', 'VALIDATION');
         }
         const comment = { id: crypto.randomUUID(), userId: session.user.id, text, at: Date.now() };
-        store.tx((db) => {
+        await store.tx((db) => {
           const data = db.data[session.pair.id];
           const item = data ? data.wishes.find((row) => row.id === itemId) : null;
           if (!item) throw httpError(404, 'Предложение не найдено', 'NOT_FOUND');
@@ -721,7 +745,7 @@ function createApp(options = {}) {
         const session = requirePair(req);
         const checked = sanitizeItem(section, await readBody(req), { partial: true });
         if (!checked.ok) throw httpError(400, checked.errors[0].message, 'VALIDATION');
-        const updated = store.tx((db) => {
+        const updated = await store.tx((db) => {
           const data = db.data[session.pair.id];
           const item = data ? data[section].find((row) => row.id === itemId) : null;
           if (!item) throw httpError(404, 'Запись не найдена', 'NOT_FOUND');
@@ -734,7 +758,7 @@ function createApp(options = {}) {
 
       if (method === 'DELETE' && itemId) {
         const session = requirePair(req);
-        store.tx((db) => {
+        await store.tx((db) => {
           const data = db.data[session.pair.id];
           const list = data ? data[section] : null;
           if (!list) throw httpError(404, 'Запись не найдена', 'NOT_FOUND');
@@ -761,7 +785,7 @@ function createApp(options = {}) {
       if (question.length < 3 || question.length > 300) {
         throw httpError(400, 'Вопрос должен быть от 3 до 300 символов', 'VALIDATION');
       }
-      store.tx((db) => {
+      await store.tx((db) => {
         const data = db.data[session.pair.id] || (db.data[session.pair.id] = emptyData());
         const entry = data.daily[body.date] || { answers: [] };
         entry.question = question;
@@ -782,7 +806,7 @@ function createApp(options = {}) {
       if (text.length < 1 || text.length > 1000) {
         throw httpError(400, 'Ответ должен быть от 1 до 1000 символов', 'VALIDATION');
       }
-      store.tx((db) => {
+      await store.tx((db) => {
         const data = db.data[session.pair.id] || (db.data[session.pair.id] = emptyData());
         const entry = data.daily[body.date] || { answers: [] };
         entry.answers = (entry.answers || []).filter((answer) => answer.userId !== session.user.id);
@@ -798,6 +822,13 @@ function createApp(options = {}) {
 
   async function handleApi(req, res, method, pathname) {
     if (pathname === '/api/health') {
+      if (remote) {
+        const ok = await store.check().catch(() => false);
+        return sendJson(res, ok ? 200 : 503, {
+          ok, storage: 'postgres', uptimeSec: Math.round(process.uptime()),
+          startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+        });
+      }
       const db = store.read();
       return sendJson(res, 200, {
         ok: true,
@@ -826,7 +857,8 @@ function createApp(options = {}) {
       if (method !== 'GET' && method !== 'HEAD' && !originAllowed(req)) {
         throw httpError(403, 'Запрос отклонён', 'FOREIGN_ORIGIN');
       }
-      return handleApi(req, res, method, pathname);
+      const execute = () => handleApi(req, res, method, pathname);
+      return remote && pathname !== '/api/health' ? store.run(execute) : execute();
     }
 
     if (method !== 'GET' && method !== 'HEAD') throw httpError(405, 'Метод не поддерживается');
@@ -837,14 +869,14 @@ function createApp(options = {}) {
   const server = http.createServer((req, res) => {
     handle(req, res).catch((error) => {
       const status = error && error.status ? error.status : 500;
-      if (status >= 500) console.error('[pingme]', error && error.message);
+      if (status >= 500) console.error('[pingme] request failed', error?.code || 'SERVER_ERROR');
       if (res.headersSent) {
         res.end();
         return;
       }
       sendJson(res, status, {
         error: {
-          code: (error && error.code) || 'SERVER_ERROR',
+          code: status >= 500 ? 'SERVER_ERROR' : (error.code || 'REQUEST_ERROR'),
           message:
             status >= 500 ? 'Что-то пошло не так. Попробуйте ещё раз.' : String(error.message || 'Ошибка'),
         },
@@ -858,7 +890,7 @@ function createApp(options = {}) {
     else socket.destroy();
   });
 
-  return { server, store, dataDir };
+  return { server, store, dataDir, remote };
 }
 
 module.exports = { createApp };
@@ -866,15 +898,29 @@ module.exports = { createApp };
 if (require.main === module) {
   const app = createApp();
   const port = Number(process.env.PORT) || 3000;
-  const host = process.env.HOST || undefined;
+  const host = process.env.HOST || '0.0.0.0';
 
   installProcessGuards();
 
   (async function boot() {
+    if (app.remote) {
+      try {
+        await app.store.init();
+      } catch (error) {
+        console.error('[pingme] Не удалось открыть PostgreSQL', error.code || 'DB_INIT_FAILED');
+        await app.store.close();
+        process.exitCode = 1;
+        return;
+      }
+    }
     for (;;) {
       try {
         const address = await listenWithRetry(app.server, port, { host });
         const actualPort = address && typeof address === 'object' ? address.port : port;
+        if (app.remote) {
+          console.log('[pingme] listening on ' + actualPort + ', storage: postgres');
+          return;
+        }
         console.log(`[pingme] listening on ${actualPort}, data dir: ${app.dataDir}`);
         const storage = app.store.info();
         const db = app.store.read();

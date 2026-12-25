@@ -8,9 +8,16 @@
     "start": "node server.js",
     "start:forever": "node keepalive-runner.js",
     "bg": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-background.ps1",
-    "test": "node --test tests/domain.test.js tests/auth.test.js tests/store.test.js tests/store-recovery.test.js tests/api.test.js tests/keepalive.test.js"
+    "test": "node --test tests/domain.test.js tests/auth.test.js tests/store.test.js tests/store-recovery.test.js tests/api.test.js tests/keepalive.test.js tests/persistence.test.js tests/iphone.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "jsdom": "31.3.0"
   }
 }
