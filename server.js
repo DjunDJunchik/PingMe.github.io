@@ -863,7 +863,8 @@ function createApp(options = {}) {
 
     if (method !== 'GET' && method !== 'HEAD') throw httpError(405, 'Метод не поддерживается');
     if (pathname.startsWith('/media/')) return serveMedia(res, pathname);
-    return serveStatic(res, pathname);
+    // Старые вкладки и ярлыки запрашивают значок по адресу прежнего шлюза.
+    return serveStatic(res, pathname === '/_gw/icon' ? '/apple-touch-icon.png' : pathname);
   }
 
   const server = http.createServer((req, res) => {

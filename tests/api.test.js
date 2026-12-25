@@ -423,3 +423,33 @@ test('an avatar that is not a real image is refused', async () => {
     await close();
   }
 });
+
+test('Home Screen, manifest and browser icon URLs return actual icon files', async () => {
+  const { base, close } = await startServer();
+  try {
+    const html = await (await fetch(base + '/shopping')).text();
+    const touch = html.match(/<link rel="apple-touch-icon"[^>]*href="([^"]+)"/)[1];
+    const manifest = html.match(/<link rel="manifest" href="([^"]+)"/)[1];
+    const { icons } = await (await fetch(base + manifest)).json();
+    assert.ok(icons.some((i) => i.sizes === '192x192'));
+    assert.ok(icons.some((i) => i.sizes === '512x512'));
+    for (const [url, size] of [[touch, 180], ['/_gw/icon', 180], ['/apple-touch-icon.png', 180],
+      ...icons.map((icon) => [icon.src, parseInt(icon.sizes, 10)])]) {
+      const r = await fetch(base + url);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('content-type'), 'image/png');
+      const buf = Buffer.from(await r.arrayBuffer());
+      assert.equal(buf.subarray(1, 4).toString(), 'PNG');
+      assert.equal(buf.readUInt32BE(16), size);
+      assert.equal(buf.readUInt32BE(20), size);
+    }
+    const tabs = Array.from(html.matchAll(/<link rel="icon"[^>]*href="([^"]+)"/g), (match) => match[1]);
+    assert.ok(tabs.length);
+    for (const url of [...tabs, '/favicon.ico']) {
+      const r = await fetch(base + url);
+      assert.match(r.headers.get('content-type'), /^image[/]/);
+    }
+  } finally {
+    await close();
+  }
+});

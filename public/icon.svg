@@ -1,11 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1254 1254">
+  <title>PingMe</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#c85c33"/>
-      <stop offset="1" stop-color="#6d2d18"/>
+    <linearGradient id="silver" x1="0%" y1="0%" x2="95%" y2="100%">
+      <stop stop-color="#e7e6ec"/>
+      <stop offset="0.5" stop-color="#bfbfc6"/>
+      <stop offset="1" stop-color="#939298"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <path d="M256 392s-136-84-136-176a74 74 0 0 1 136-42 74 74 0 0 1 136 42c0 92-136 176-136 176Z" fill="none" stroke="#fdf6ee" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
-  <circle cx="256" cy="248" r="16" fill="#fdf6ee"/>
+  <rect width="1254" height="1254" rx="284" fill="url(#silver)"/>
+  <path d="M627 503 C605 472 570 458 540 458 C481 458 439 504 439 568 C439 665 553 759 612 807 Q627 818 642 807 C701 759 815 665 815 568 C815 504 773 458 714 458 C684 458 649 472 627 503 Z"
+        transform="translate(627 627) scale(1.055 1) translate(-627 -635)"
+        fill="none" stroke="#060507" stroke-width="39" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>
